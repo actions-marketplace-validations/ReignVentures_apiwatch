@@ -11,18 +11,18 @@ Vendors retire models, rename MCP tools, and change API behavior on a schedule y
 
 ## What it caught
 
-The feed holds 137 reviewed changes, each checked against the vendor's own page.
+The feed holds 176 reviewed changes, each checked against the vendor's own page.
 
-* **By vendor:** Google 33, Stripe 30, OpenAI 26, Anthropic 17, Notion MCP 8, Notion 6, Atlassian Rovo MCP 4, GitHub MCP Server 4, xAI 4, Twilio 3, Greenhouse 1, MCP specification 1
-* **By severity:** breaking 100, silent 25, deprecation 12
+* **By vendor:** Google 39, OpenAI 37, Stripe 35, Anthropic 25, Notion MCP 11, Notion 10, xAI 5, Atlassian Rovo MCP 4, GitHub MCP Server 4, Twilio 4, Greenhouse 1, MCP specification 1
+* **By severity:** breaking 130, silent 34, deprecation 12
 
 Next dates ([everything in the next 180 days](https://apiwatch.reignventures.co/upcoming)):
 
-* **Nov 30, 2026**, Anthropic, breaking: [Anthropic will retire Claude Sonnet 4.5 (claude-sonnet-4-5-20250929) on the Claude API on November 30, 2026; requests to it will fail after that date.](https://apiwatch.reignventures.co/records/anthropic-2026-11-30-claude-sonnet-4-5-model)
-* **Nov 30, 2026**, Anthropic, breaking: [Fast mode for Claude Opus 4.8 is deprecated and will be removed on November 30, 2026; after that, claude-opus-4-8 requests with speed "fast" return an error](https://apiwatch.reignventures.co/records/anthropic-2026-11-30-opus-4-8-fast-mode-removed)
-* **Nov 30, 2026**, OpenAI, breaking: [OpenAI reusable prompt objects and the v1/prompts API shut down November 30, 2026](https://apiwatch.reignventures.co/records/openai-2026-11-30-prompts-api-shutdown)
-* **Dec 1, 2026**, OpenAI, breaking: [OpenAI will remove gpt-image-1-mini, gpt-image-1.5 and chatgpt-image-latest from the API on December 1, 2026; the replacement is gpt-image-2.5-sunburst or gpt-image-2.5-flare.](https://apiwatch.reignventures.co/records/openai-2026-12-01-gpt-image-model-deprecations)
-* **Dec 11, 2026**, OpenAI, breaking: [OpenAI will remove the older GPT-5 and o3 snapshots (gpt-5-2025-08-07, gpt-5-mini/nano-2025-08-07, gpt-5-pro-2025-10-06, o3-2025-04-16, o3-pro-2025-06-10) on December 11, 2026.](https://apiwatch.reignventures.co/records/openai-2026-12-11-gpt-5-and-o3-model-deprecations)
+* **Jan 6, 2027**, OpenAI, breaking: [OpenAI will remove the text-to-speech models tts-1, tts-1-hd and gpt-4o-mini-tts (with both its snapshots) from the API on January 6, 2027; the replacement is gpt-realtime-2.1-mini.](https://apiwatch.reignventures.co/records/openai-2027-01-06-tts-1)
+* **Jan 11, 2027**, OpenAI, breaking: [OpenAI ends Fast mode (service\_tier fast or priority) for GPT-5.2, GPT-5.4 and GPT-5.4 mini with EU data residency on January 11, 2027; the same models stay available in the EU with Standard processing](https://apiwatch.reignventures.co/records/openai-2027-01-11-gpt-5-2-gpt-5-4-eu-residency-fast-mode)
+* **Jan 12, 2027**, Google, silent: [From January 12, 2027, cache writes on Gemini 4 models (gemini-4-neon, gemini-4-carbon, gemini-4-hydrogen) cost 1.25x the service tier's base input rate; caching stays on by default, so unique-prompt workloads pay more unless they opt out with cache\_control.](https://apiwatch.reignventures.co/records/google-2027-01-12-gemini-4-cache-write-pricing)
+* **Jan 14, 2027**, OpenAI, breaking: [OpenAI will remove gpt-4o, gpt-4o-mini, gpt-4.1 and gpt-4.1-mini, with their dated snapshots, from the API on January 14, 2027; the replacement is gpt-6-luna.](https://apiwatch.reignventures.co/records/openai-2027-01-14-gpt-4o-gpt-4-1-snapshots)
+* **Jan 20, 2027**, OpenAI, breaking: [OpenAI will remove the legacy audio and realtime model families (gpt-realtime, gpt-audio, gpt-4o-audio, gpt-4o-realtime and their mini variants) and gpt-4o-mini-transcribe-2025-03-20 from the API on January 20, 2027.](https://apiwatch.reignventures.co/records/openai-2027-01-20-legacy-audio-realtime-and-transcription-models)
 
 ## GitHub Action
 
@@ -85,7 +85,7 @@ required parameters, rewritten descriptions, changed hints. They never return a 
 
 ## How records are verified
 
-A record is published only after a reviewer that did not write it checks every field against the vendor's primary source, and an automated check confirms the quoted evidence is still on that page. The full rules are in [docs/REVIEW.md](docs/REVIEW.md). If a vendor edits or removes the page, the record comes off the site until it is reviewed again.
+A record is published only after a reviewer that did not write it checks every field against the vendor's primary source, and an automated check confirms the quoted evidence is still on that page. The full rules are in [docs/REVIEW.md](docs/REVIEW.md). If a vendor edits or removes the page and the latest check finds any of the quoted strings gone, the record is left off the site until they are back.
 
 Found a change we missed, or a record that's wrong? Open an issue with a link to the vendor's page.
 

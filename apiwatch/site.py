@@ -34,6 +34,8 @@ MARKETPLACE_URL = "https://github.com/marketplace/actions/apiwatch-scan"
 PRO_EMAIL = "hello@reignventures.co"
 PUBLISHER = {"@type": "Organization", "name": "Reign Ventures", "url": "https://reignventures.co"}
 UPCOMING_DAYS = 180     # the /upcoming page and the README's "What it caught" look this far ahead
+WAVE_MONTH = date(2027, 1, 1)   # the month the one-off retirement wave page covers (GROWTH.md item 16)
+WAVE_PATH = f"{WAVE_MONTH:%B}-{WAVE_MONTH.year}".lower()   # "january-2027"
 # the next step on every index, vendor and record page: add the free Action, or ask about Pro. Plain HTML, no script
 CTA = f"""<aside class="cta" aria-labelledby="ci">
 <h2 id="ci">Catch this in CI</h2>
@@ -110,7 +112,8 @@ def build(records_dir: Path, out: Path, today: date | None = None, base_url: str
                   description=_vendor_description(vendor, rs, today), head=feed_link), base, f"vendors/{slug}"))
         (out / "vendors" / f"{slug}.xml").write_text(_atom(rs, base, today, vendor=vendor))
     for slug, (sigs, rs) in ids.items():
-        (out / "ids" / f"{slug}.html").write_text(_canonical(_id_page(sigs, rs, today, base, slug), base, f"ids/{slug}"))
+        (out / "ids" / f"{slug}.html").write_text(_canonical(_id_page(sigs, rs, today, base, slug, id_links), base, f"ids/{slug}"))
+    (out / f"{WAVE_PATH}.html").write_text(_canonical(_wave_page(recs, today, id_links), base, WAVE_PATH))
     # id_slug never returns "index", so this can't collide with an id page; Cloudflare Pages serves it at /ids/
     (out / "ids" / "index.html").write_text(_canonical(_id_index(ids, today), base, "ids/"))
     # served for any unknown path at any depth, so links are root-absolute. Without it Cloudflare Pages
@@ -123,12 +126,37 @@ def build(records_dir: Path, out: Path, today: date | None = None, base_url: str
     (out / "_routes.json").write_text(json.dumps(MCP_ROUTES) + "\n")
     (out / "mcp-server.html").write_text(_canonical(_mcp_page(base), base, "mcp-server"))
     (out / "how-it-works.html").write_text(_canonical(_how_page(), base, "how-it-works"))
+    (out / "llms.txt").write_text(_llms_txt(base))
     (out / "feed.xml").write_text(_atom(recs, base, today))
     _mcp_history_pages(out, views, base, today)
-    (out / "robots.txt").write_text("User-agent: *\nAllow: /\n" + (f"Sitemap: {base}sitemap.xml\n" if base else ""))
+    # /mcp is POST only (a GET gets 405), which Search Console files as "Blocked due to other 4xx issue". "$" keeps
+    # the rule off /mcp-server and /mcp-servers/, which a bare "Disallow: /mcp" prefix would also block
+    (out / "robots.txt").write_text("User-agent: *\nAllow: /\nDisallow: /mcp$\nDisallow: /mcp/\n"
+                                    + (f"Sitemap: {base}sitemap.xml\n" if base else ""))
     if base:
         (out / "sitemap.xml").write_text(_sitemap(recs, by_vendor, ids, base, today, views))
+        for page in out.rglob("*.html"):
+            page.write_text(_for_production(page.read_text()))
     return len(recs), out / "index.html"
+
+
+_HREF = re.compile(r'href="(?![a-z][a-z0-9+.-]*:|//)([^"#?]*?)(index)?\.html([#?][^"]*)?"')
+
+
+def _for_production(html: str) -> str:
+    """Deployed build only (base_url set), so the local http.server preview keeps its working .html links.
+    Internal links go to the clean URLs Cloudflare Pages serves ("x.html" 308s to "x", "d/index.html" to "d/"), so
+    crawlers don't log every link as "Page with redirect". The body is wrapped in Cloudflare's email_off ... /email_off markers
+    so email obfuscation doesn't rewrite mailto links to /cdn-cgi/l/email-protection, which 404s for crawlers."""
+    def clean(m: re.Match) -> str:
+        path, index, rest = m.group(1), m.group(2), m.group(3) or ""
+        if index and (not path or path.endswith("/")):
+            path = path or "./"
+        elif index:
+            path += "index"
+        return f'href="{path}{rest}"'
+    html = _HREF.sub(clean, html)
+    return html.replace("<body>", "<body>\n<!--email_off-->", 1).replace("</body>", "<!--/email_off-->\n</body>", 1)
 
 
 def _canonical(html: str, base: str, path: str) -> str:
@@ -142,6 +170,9 @@ def _sitemap(recs, by_vendor, ids, base, today, views=()) -> str:
             (f"{base}mcp-server", MCP_PAGE_UPDATED), (f"{base}how-it-works", HOW_PAGE_UPDATED)]
     # the archive changes when a retirement date passes or a past retirement is added: the latest of those
     urls.append((f"{base}retired", max((_id_lastmod([r], today) for r in retired(recs, today)), default=today.isoformat())))
+    # the wave page changes when one of its records is reviewed again or its date passes (the wording turns past tense)
+    urls.append((f"{base}{WAVE_PATH}", max((_id_lastmod([r], today) for r in month_records(recs, WAVE_MONTH)),
+                                           default=today.isoformat())))
     # the id index changes when an id page is added or its key date passes: the latest id page change
     urls.append((f"{base}ids/", max((_id_lastmod(rs, today) for _, rs in ids.values()), default=today.isoformat())))
     urls += [(f"{base}vendors/{vendor_slug(v)}", max(r.verified_on or r.effective for r in rs)) for v, rs in by_vendor.items()]
@@ -191,7 +222,7 @@ def _page(title: str, body: str, depth: int = 0, up: str | None = None, descript
 </main>
 <footer class="site"><p>Records summarize vendor changes in our own words and link the vendor's primary source.
 Each one is reviewed against that source before it's published, and its key facts are re-checked against the source daily;
-a record whose source no longer supports it comes off the site. Reviews are AI-assisted: confirm details that matter before acting.</p>
+a record is left off the site while the latest check finds any of its quoted strings missing from its source. Reviews are AI-assisted: confirm details that matter before acting.</p>
 <p class="links"><a href="{up}how-it-works.html">How it works</a> · <a href="{up}pro/">apiwatch Pro</a> · <a href="{up}terms.html">Terms</a> · <a href="{up}privacy.html">Privacy</a> ·
 <a href="mailto:{PRO_EMAIL}">{PRO_EMAIL}</a> · © Reign Ventures LLC</p></footer>
 </body>
@@ -241,6 +272,7 @@ def _index(recs, by_vendor, today) -> str:
 <p class="lede">{escape(TAGLINE)}</p>
 <p class="meta">{len(recs)} changes · {len(by_vendor)} vendors · updated {_fmt(today.isoformat())}</p>
 <p><a href="upcoming.html">Upcoming retirements and changes in the next {UPCOMING_DAYS} days, by month</a></p>
+<p><a href="{WAVE_PATH}.html">{escape(_wave_title(month_records(recs, WAVE_MONTH)))}</a></p>
 <p><a href="ids/index.html">Every model id, by vendor, with its key date</a></p>
 <p><a href="retired.html">Model retirements already in effect, newest first</a></p>
 </section>
@@ -399,6 +431,16 @@ def _what_happens(r: ChangeRecord, today: date) -> tuple[str, str]:
     works with removal announced (its date may be the removal date, so no verb is tied to it)."""
     future = r.effective > today.isoformat()
     when = _fmt(r.effective)
+    if r.routes_to:
+        # a reroute: requests keep being answered, by another model, so "stops working" would overstate it.
+        # breaking still says some requests fail (the reason it is breaking), deprecation still says deprecated
+        moved = (f"will be rerouted to {r.routes_to} on {when}" if future
+                 else f"has been rerouted to {r.routes_to} since {when}")
+        if r.severity == "breaking":
+            return (moved + (", and some requests will fail" if future else ", and some requests fail"), "rerouting")
+        if r.severity == "deprecation":
+            return ("is deprecated and " + moved, "rerouting")
+        return (moved, "rerouting")
     if r.severity == "breaking":
         return (f"stops working on {when}" if future else f"stopped working on {when}",
                 "retirement" if r.kind == "model" else "breaking change")
@@ -417,8 +459,40 @@ def _lead(rs: list[ChangeRecord], today: date) -> ChangeRecord:
     return upcoming[0] if upcoming else rs[-1]
 
 
-def _id_page(sigs: list[str], rs: list[ChangeRecord], today: date, base: str = "", slug: str = "") -> str:
+_TOKEN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*[A-Za-z0-9_]|[A-Za-z0-9_]")   # "_" kept in: my_gpt-4 is one token
+
+
+def _linked_hint(text: str, id_links: dict[str, str], own: str, prefix: str = "") -> str:
+    """fix_hint, escaped, with each whole token that is exactly an id page's spelling linked to that page (never to
+    the page it is on). Whole tokens only, so gpt-4o inside gpt-4o-2024-05-13 is not linked. The link says nothing
+    about the id: the hint's own words do ("Don't move to X" stays a warning), so no "replacement" label is added."""
+    parts, last = [], 0
+    for m in _TOKEN.finditer(text):
+        slug = id_links.get(m.group())
+        if slug and slug != own:
+            parts.append(escape(text[last:m.start()]))
+            parts.append(f'<a href="{prefix}{slug}.html"><code>{escape(m.group())}</code></a>')
+            last = m.end()
+    parts.append(escape(text[last:]))
+    return "".join(parts)
+
+
+def _same_date(r: ChangeRecord, id_links: dict[str, str], own: str) -> str:
+    """The other id pages this record names, which share its date, in signature order."""
+    seen, links = {own}, []
+    for s in r.signatures:
+        slug = id_links.get(s)
+        if slug and slug not in seen:
+            seen.add(slug)
+            links.append(f'<a href="{slug}.html"><code>{escape(s)}</code></a>')
+    return f'<p class="meta">Also in this record (same date): {", ".join(links)}.</p>' if links else ""
+
+
+def _id_page(sigs: list[str], rs: list[ChangeRecord], today: date, base: str = "", slug: str = "",
+             id_links: dict[str, str] | None = None) -> str:
     sig = sigs[0]
+    slug = slug or id_slug(sig)
+    id_links = id_links or {}
     lead = _lead(rs, today)
     what, noun = _what_happens(lead, today)
     answer = f"{sig} {what}."
@@ -428,7 +502,8 @@ def _id_page(sigs: list[str], rs: list[ChangeRecord], today: date, base: str = "
         f'<li><p><strong>{escape(r.vendor)}</strong> {_badges(r)}</p>'
         f'<p><code>{escape(sig)}</code> {escape(_what_happens(r, today)[0])}. '
         f'<a href="../records/{r.id}.html">{escape(r.summary)}</a></p>'
-        f'<p><strong>What to do:</strong> {escape(r.fix_hint) or "See the record."}</p></li>' for r in rs)
+        f'<p><strong>What to do:</strong> {_linked_hint(r.fix_hint, id_links, slug) or "See the record."}</p>'
+        f'{_same_date(r, id_links, slug)}</li>' for r in rs)
     body = f"""<p class="crumb"><a href="../index.html">All changes</a> / <a href="../vendors/{vendor_slug(lead.vendor)}.html">{escape(lead.vendor)}</a></p>
 <article class="record">
 <h1><code>{escape(sig)}</code> {noun}</h1>
@@ -439,7 +514,7 @@ def _id_page(sigs: list[str], rs: list[ChangeRecord], today: date, base: str = "
 {CTA}"""
     title = f"{sig} {noun}: {_fmt(lead.effective)}"
     description = " ".join(f"{answer} {lead.fix_hint}".split())
-    ld = _article_ld(title, description, sig, f"{base}ids/{slug or id_slug(sig)}" if base else "",
+    ld = _article_ld(title, description, sig, f"{base}ids/{slug}" if base else "",
                      _id_lastmod(rs, today), [r.source_url for r in rs])
     return _page(title, body, depth=1, description=_clip(description), head=_jsonld(ld))
 
@@ -593,6 +668,51 @@ our own words and link the source: confirm details that matter before acting.</p
     return _page("How it works", body,
                  description="How apiwatch records are written from vendor sources, reviewed, re-checked daily, and "
                              "how the free GitHub Action finds the code a change lands on.")
+
+
+def _llms_txt(base: str) -> str:
+    """/llms.txt (llmstxt.org): a plain Markdown map of the site for AI assistants. Facts already on the site only, and
+    no counts or dates (except the fixed month of the wave page), so it never goes stale. Absolute URLs on the live site when no base URL is given. Linked
+    nowhere and not in the sitemap; served as text/plain by _headers."""
+    u = base or LIVE_URL
+    tools = ", ".join(f"`{name}`" for name, _ in MCP_TOOLS)
+    return f"""# {SITE_TITLE}
+
+> {TAGLINE} A feed of reviewed records of vendor retirements, breaking changes and deprecations, each with the date it takes effect, what to do, and a link to the vendor's own source. Published by Reign Ventures.
+
+Each record is written from the vendor's primary source (its docs, changelog, release notes, status page or official
+repository), reviewed by an AI agent that did not write it, and checked against that source again every day. A
+record is left off the site while the latest check finds any of its quoted strings missing from its source; a source
+that fails to load does not pull it.
+
+apiwatch only knows the changes in its feed. A model id or API with no record is not thereby safe. Records summarize
+vendor changes in our own words: confirm details that matter at the linked source.
+
+## Changes
+
+- [All changes]({u}): every published record, coming up and in effect, with a severity filter
+- [Upcoming]({u}upcoming): every tracked API, model and MCP change dated in the next {UPCOMING_DAYS} days, by month, soonest first
+- [Retired models]({u}retired): model retirements already in effect, newest first
+- [{WAVE_MONTH:%B} {WAVE_MONTH.year} model retirements and API changes]({u}{WAVE_PATH}): every tracked change dated in {WAVE_MONTH:%B} {WAVE_MONTH.year}, soonest first, with the ids, the date and what to do
+- [Model ids]({u}ids/): one page per model id with its key date, what happens and what to do
+- [JSON Feed]({u}feed.json): every published record in one machine readable file
+- [Atom feed]({u}feed.xml): the same records as an Atom feed
+
+## MCP server
+
+- [apiwatch MCP server]({u}mcp-server): free and read only, no install, no account, no key. URL `{u}mcp`, Streamable HTTP. Tools: {tools}. The record tools answer only from the reviewed records in feed.json, the two MCP server tools from mcp-history.json
+- [MCP server change history]({u}mcp-servers/): observed changes to the tools some public MCP servers list. Observations, not reviewed records. Machine readable at [mcp-history.json]({u}mcp-history.json)
+
+## GitHub Action
+
+- [apiwatch on GitHub]({REPO_URL}): the free Action. Add `uses: ReignVentures/apiwatch@v1` after `actions/checkout` in a job; it scans the code for the identifiers in the records, writes a report, fix briefs and SARIF, and fails the step when a breaking or silent change lands on the code. The scan makes no network calls
+- [GitHub Marketplace]({MARKETPLACE_URL}): the Action's listing
+
+## Optional
+
+- [How it works]({u}how-it-works): how records are written, reviewed and re-checked, and what the Action does
+- [apiwatch Pro]({u}pro/): a paid plan that scans every repository in a GitHub organization each night and opens an issue when a new change lands on its code
+"""
 
 
 # ---------- mcp server change history (docs/MCP-HISTORY.md) ----------
@@ -984,7 +1104,7 @@ def _upcoming_page(recs: list[ChangeRecord], today: date) -> str:
 <p class="lede">Every tracked API, model and MCP change dated from {start} through {end}, by month, soonest first.</p>
 <p class="meta">{n} change{"s" if n != 1 else ""} in the next {UPCOMING_DAYS} days · updated {start}.
 For a deprecation, the date is the key date the vendor names; the record says what happens on it.</p>
-<p><a href="retired.html">Models already retired</a></p>
+<p><a href="retired.html">Models already retired</a> · <a href="{WAVE_PATH}.html">{escape(_wave_title(month_records(recs, WAVE_MONTH)))}</a></p>
 </section>
 {listing}
 {CTA}"""
@@ -999,10 +1119,11 @@ For a deprecation, the date is the key date the vendor names; the record says wh
 # ---------- retired ----------
 
 def retired(recs: list[ChangeRecord], today: date) -> list[ChangeRecord]:
-    """Published model retirements in effect on or before today (model records with breaking severity, the ones
-    record and id pages call a retirement), newest first (by id, ascending, on a shared date)."""
+    """Published model retirements in effect on or before today (model records with breaking severity and no
+    routes_to, the ones record and id pages call a retirement; a reroute is not one), newest first (by id,
+    ascending, on a shared date)."""
     rs = sorted((r for r in recs if r.published and r.kind == "model" and r.severity == "breaking"
-                 and r.effective <= today.isoformat()), key=lambda r: r.id)
+                 and not r.routes_to and r.effective <= today.isoformat()), key=lambda r: r.id)
     return sorted(rs, key=lambda r: r.effective, reverse=True)   # stable: ids stay ascending within a date
 
 
@@ -1064,6 +1185,95 @@ def readme_summary(recs: list[ChangeRecord], today: date, site_url: str, n_next:
     return "\n".join(lines) + "\n"
 
 
+# ---------- one month's retirement wave (GROWTH.md item 16) ----------
+
+def month_records(recs: list[ChangeRecord], month: date) -> list[ChangeRecord]:
+    """Published records dated in the month of `month`, soonest first (most severe first on a shared date, then by id).
+    Built from the records on every build, so the page follows record changes and never needs a hand list."""
+    prefix = f"{month:%Y-%m}-"
+    return sorted((r for r in recs if r.published and r.effective.startswith(prefix)),
+                  key=lambda r: (r.effective, ORDER[r.severity], r.id))
+
+
+def _is_retirement(r: ChangeRecord) -> bool:
+    return r.kind == "model" and r.severity == "breaking" and not r.routes_to
+
+
+def _wave_title(rs: list[ChangeRecord], month: date = WAVE_MONTH) -> str:
+    """"OpenAI and Anthropic model retirements and API changes in January 2027", worded the way people search. Vendors
+    by number of records, then by name; "model retirements" only when one is listed, "API changes" for the rest."""
+    when = f"{month:%B} {month.year}"
+    counts: dict[str, int] = defaultdict(int)
+    for r in rs:
+        counts[r.vendor] += 1
+    vendors = sorted(counts, key=lambda v: (-counts[v], v.lower()))
+    who = (vendors[0] if len(vendors) == 1 else ", ".join(vendors[:-1]) + " and " + vendors[-1]) if vendors else ""
+    ret, other = any(_is_retirement(r) for r in rs), any(not _is_retirement(r) for r in rs)
+    what = ("model retirements and API changes" if ret and other else "model retirements" if ret
+            else "API and model changes")
+    return f"{who} {what} in {when}".strip()
+
+
+def _wave_page(recs: list[ChangeRecord], today: date, id_links: dict[str, str], month: date = WAVE_MONTH) -> str:
+    rs = month_records(recs, month)
+    when = f"{month:%B} {month.year}"
+    title = _wave_title(rs, month)
+    past = bool(rs) and all(r.effective <= today.isoformat() for r in rs)
+    # "breaks" only when every entry is a retirement (calls fail after the date); a breaking API change may not
+    # say what happens to a request (the Jan 11, 2027 EU Fast mode record doesn't), so the rest get "can break"
+    all_retired = all(_is_retirement(r) for r in rs)
+    if not rs:
+        lede = f"No tracked API, model or MCP changes are dated in {when}."
+    elif past:
+        lede = (f"These vendor changes took effect in {when}. "
+                + ("Each one broke code that still called it, from the date shown." if all_retired else
+                   "Each one could break or change the behavior of code that depended on it, from the date shown."))
+    else:
+        lede = (f"These vendor changes land in {when}. "
+                + ("Each one breaks code that still calls it, from the date shown." if all_retired else
+                   "Each one can break or change the behavior of code that depends on it, from the date shown.")
+                + " Search your code for the strings listed.")
+    entries = []
+    for r in rs:
+        verb = "Took effect" if r.effective <= today.isoformat() else "Takes effect"
+        sigs = "".join(f'<a href="ids/{id_links[s]}.html"><code>{escape(s)}</code></a>' if s in id_links
+                       else f"<code>{escape(s)}</code>" for s in r.signatures) or "<span>None recorded</span>"
+        scope = scope_parts(r, lambda w: f"<code>{escape(w)}</code>", escape, limit=3)   # the record page lists them all
+        scope_line = f'<p class="meta">Counts only in {"; ".join(scope)}.</p>' if scope else ""
+        if r.source_url.startswith(("https://", "http://")):
+            src = f' · <a href="{escape(r.source_url)}" rel="noopener">Vendor source</a>'
+        else:
+            src = ""   # never link a non-http(s) URL
+        entries.append(f"""<section class="record" id="{escape(r.id)}">
+<h2><time datetime="{r.effective}">{_fmt(r.effective)}</time>: {escape(r.vendor)}</h2>
+<p class="badges">{_badges(r)}</p>
+<p>{escape(r.summary)}</p>
+<p class="meta">{verb} {_fmt(r.effective)}.</p>
+<p class="sigs"><span class="meta">Search for:</span> {sigs}</p>{scope_line}
+<p><strong>What to do:</strong> {_linked_hint(r.fix_hint, id_links, "", "ids/") if r.fix_hint else "No fix recorded."}</p>
+<p><a href="records/{escape(r.id)}.html">Full record</a>{src}</p>
+</section>""")
+    n = len(rs)
+    body = f"""<p class="crumb"><a href="index.html">All changes</a> / <a href="upcoming.html">Upcoming</a></p>
+<section class="intro">
+<h1>{escape(title)}</h1>
+<p class="lede">{escape(lede)}</p>
+<p class="meta">{n} tracked change{"s" if n != 1 else ""} dated in {when}, soonest first · updated {_fmt(today.isoformat())}.
+Built from the reviewed records, so it changes when they do.</p>
+</section>
+{CTA}
+{chr(10).join(entries)}
+<p><a href="upcoming.html">Everything in the next {UPCOMING_DAYS} days</a> · <a href="retired.html">Models already retired</a></p>"""
+    if rs:
+        dates = ", ".join(dict.fromkeys(f"{date.fromisoformat(r.effective):%b} {date.fromisoformat(r.effective).day}"
+                                        for r in rs))
+        description = (f"{n} tracked change{'s' if n != 1 else ''} in {when}{_kind_list(rs, ': ')}, "
+                       f"on {dates}, with the ids and what to do.")
+    else:
+        description = f"No tracked API, model or MCP changes are dated in {when}."
+    return _page(title, body, description=_clip(description))
+
+
 def _md(text: str) -> str:
     # record text is plain: escape what Markdown would read as markup, links or HTML
     return re.sub(r"([\\`*_\[\]<>|~&])", r"\\\1", " ".join(text.split()))
@@ -1077,7 +1287,8 @@ def _kind_list(rs: list[ChangeRecord], prefix: str = "") -> str:
     """"model retirements, breaking change and deprecations": the kinds present, prefixed; "" when none are"""
     counts: dict[str, int] = defaultdict(int)
     for r in rs:
-        counts["retirement" if (r.severity == "breaking" and r.kind == "model") else r.severity] += 1
+        # a rerouted model (routes_to) is a breaking change, not a retirement
+        counts["retirement" if (r.severity == "breaking" and r.kind == "model" and not r.routes_to) else r.severity] += 1
     names = [label + ("s" if counts[key] > 1 else "") for key, label in _KINDS if counts[key]]
     if not names:
         return ""
@@ -1127,7 +1338,7 @@ def _json_feed(recs, base) -> str:
                           # ids and -suffixes the record's text names, which the scanner counts as the record's
                           "named": sorted(record_names(" ".join([r.summary, r.detail, r.surface]))) if r.kind == "model" else [],
                           "severity": r.severity, "kind": r.kind, "surface": r.surface, "effective": r.effective,
-                          "signatures": r.signatures, "exclude": r.exclude, "context": r.context,
+                          "signatures": r.signatures, "exclude": r.exclude, "context": r.context, "routes_to": r.routes_to,
                           "files": r.files, "repo_context": r.repo_context, "verified": r.verified,
                           "verified_by": r.verified_by, "verified_on": r.verified_on,
                           "review": "human" if r.human_verified else "ai"},
@@ -1202,6 +1413,7 @@ a:hover { text-decoration: underline; }
 code { font: 0.9em ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--card);
   border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; overflow-wrap: anywhere; }
 header.site, main, footer.site { max-width: 880px; margin: 0 auto; padding: 0 16px; }
+main, footer.site { overflow-wrap: anywhere; }
 header.site { display: flex; justify-content: space-between; align-items: center; padding-top: 20px; padding-bottom: 12px; }
 .brand { font-weight: 700; color: var(--fg); letter-spacing: -0.01em; }
 header nav a { margin-left: 16px; color: var(--muted); font-size: 14px; white-space: nowrap; }
@@ -1212,6 +1424,7 @@ h2 { font-size: 15px; text-transform: uppercase; letter-spacing: 0.06em; color: 
 .meta, .crumb { color: var(--muted); font-size: 14px; }
 .recs { list-style: none; padding: 0; margin: 0; border-top: 1px solid var(--line); }
 .rec { display: grid; grid-template-columns: 110px 1fr; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.rec > div { min-width: 0; }
 .rec time { color: var(--muted); font-size: 14px; font-variant-numeric: tabular-nums; padding-top: 2px; }
 .rec .vendor { font-weight: 600; color: var(--fg); margin-right: 4px; }
 .rec .summary { display: block; margin-top: 4px; color: var(--fg); }
@@ -1303,6 +1516,9 @@ HEADERS = """/*
 
 /feed.json
   Content-Type: application/feed+json; charset=utf-8
+
+/llms.txt
+  Content-Type: text/plain; charset=utf-8
 """
 
 

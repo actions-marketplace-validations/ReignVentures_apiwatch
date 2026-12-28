@@ -144,6 +144,8 @@ async function modern(ctx, method, params) {
     return out.error ? rpcError(200, ctx.id, -32602, out.error) : wrap(out.result);
   }
   if (method === "ping") return wrap({});
+  const skill = await skillMethod(method, params);
+  if (skill) return skill.error ? rpcError(200, ctx.id, -32602, skill.error) : wrap(skill.result);
   return rpcError(404, ctx.id, -32601, `Method not found: ${method}`);
 }
 
@@ -165,12 +167,83 @@ async function legacy(ctx, method, params) {
     const out = await callTool(ctx, params);
     return out.error ? rpcError(200, ctx.id, -32602, out.error) : rpcResult(ctx.id, out.result);
   }
+  const skill = await skillMethod(method, params);
+  if (skill) return skill.error ? rpcError(200, ctx.id, -32602, skill.error) : rpcResult(ctx.id, { ...skill.result, resultType: "complete" });
   return rpcError(200, ctx.id, -32601, `Method not found: ${method}`);
 }
 
 function discoverResult() {
-  return { supportedVersions: SUPPORTED, capabilities: { tools: { listChanged: false } },
+  return { supportedVersions: SUPPORTED,
+           capabilities: { tools: { listChanged: false }, resources: {}, extensions: { [SKILLS_EXT]: {} } },
            _meta: { [META + "serverInfo"]: SERVER_INFO }, instructions: INSTRUCTIONS, ttlMs: 3600000, cacheScope: "public" };
+}
+
+// ---------- skills (io.modelcontextprotocol/skills, beta) ----------
+// One skill, one file, fixed text: it tells an agent when to call this server's tools. No directoryRead.
+// The manifest digest is sha256 over the exact UTF-8 bytes resources/read returns.
+
+const SKILLS_EXT = "io.modelcontextprotocol/skills";
+const SKILL_NAME = "apiwatch-check";
+const SKILL_URI = `skill://${SKILL_NAME}/SKILL.md`;
+const SKILL_FRONTMATTER = {
+  name: SKILL_NAME,
+  description: "Check AI model ids, API endpoints, SDK fields and MCP tool names against apiwatch's reviewed feed of vendor " +
+    "retirements and breaking changes before writing, changing or shipping code that uses them.",
+};
+const SKILL_MD = `---
+name: ${SKILL_FRONTMATTER.name}
+description: ${SKILL_FRONTMATTER.description}
+---
+
+# apiwatch check
+
+Use the tools on this apiwatch server. They answer only from apiwatch's public feed of reviewed vendor changes.
+
+1. Before you write or change code that names an AI model id, call check_model with the id exactly as it appears in the code.
+2. Before you ship a change that names model ids, endpoints, tools or fields, call check_identifiers once with all of them (up to 100).
+3. When a record comes back, read its date, severity and scope. Some records apply only in certain repos or files. Tell the user what changes, when, and the fix the record gives, with the record link.
+4. "No record" means apiwatch has no record. It does not mean the identifier is safe. Say so plainly.
+5. Before you rely on a public MCP server, call mcp_server_changes for it.
+6. When the user asks what is changing soon, call list_upcoming.
+
+Use only facts from the tool results. Do not guess retirement dates.
+`;
+const SKILL_TTL = { ttlMs: 3600000, cacheScope: "public" };
+let skillEntryCache = null;
+
+async function skillEntry() {
+  if (!skillEntryCache) {
+    const bytes = new TextEncoder().encode(SKILL_MD);
+    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+    const hex = Array.from(hash, (b) => b.toString(16).padStart(2, "0")).join("");
+    skillEntryCache = { uri: SKILL_URI, frontmatter: { ...SKILL_FRONTMATTER },
+                        resources: [{ uri: SKILL_URI, digest: `sha256:${hex}`, size: bytes.byteLength }] };
+  }
+  return skillEntryCache;
+}
+
+// {result} or {error} for a skills or resources method, null for any other method
+async function skillMethod(method, params) {
+  const badCursor = params.cursor !== undefined && params.cursor !== null && params.cursor !== "";
+  if (method === "skills/list") {
+    if (badCursor) return { error: "Invalid params: unknown cursor" };
+    return { result: { skills: [await skillEntry()], ...SKILL_TTL } };
+  }
+  if (method === "skills/get") {
+    if (params.uri !== SKILL_URI) return { error: `Invalid params: unknown skill ${JSON.stringify(params.uri)}` };
+    return { result: { skill: await skillEntry(), ...SKILL_TTL } };
+  }
+  if (method === "resources/list") {
+    if (badCursor) return { error: "Invalid params: unknown cursor" };
+    const size = (await skillEntry()).resources[0].size;
+    return { result: { resources: [{ uri: SKILL_URI, name: SKILL_NAME, description: SKILL_FRONTMATTER.description,
+                                     mimeType: "text/markdown", size }], ...SKILL_TTL } };
+  }
+  if (method === "resources/read") {
+    if (params.uri !== SKILL_URI) return { error: `Invalid params: unknown resource ${JSON.stringify(params.uri)}` };
+    return { result: { contents: [{ uri: SKILL_URI, mimeType: "text/markdown", text: SKILL_MD }], ...SKILL_TTL } };
+  }
+  return null;
 }
 
 async function callTool(ctx, params) {
@@ -300,7 +373,7 @@ export function parseFeed(data, origin = "") {
       repo_context: Array.isArray(a.repo_context) ? a.repo_context : [], scope: str(a.scope),
       verified_on: str(a.verified_on), review: str(a.review),
       record_url: typeof item.url === "string" && item.url ? item.url : `${home}records/${a.id}`,
-      source_url: str(a.source_url), named: strs(a.named),
+      source_url: str(a.source_url), named: strs(a.named), routes_to: str(a.routes_to),
     });
     prepare(records[records.length - 1]);
   }
@@ -438,6 +511,13 @@ function cmp(a, b) {
 export function whatHappens(r, today) {
   const future = r.effective > today;
   const when = fmt(r.effective);
+  if (r.routes_to) {
+    // a reroute: requests keep being answered, by another model (site.py _what_happens)
+    const moved = future ? `will be rerouted to ${r.routes_to} on ${when}` : `has been rerouted to ${r.routes_to} since ${when}`;
+    if (r.severity === "breaking") return moved + (future ? ", and some requests will fail" : ", and some requests fail");
+    if (r.severity === "deprecation") return `is deprecated and ${moved}`;
+    return moved;
+  }
   if (r.severity === "breaking") return future ? `stops working on ${when}` : `stopped working on ${when}`;
   if (r.severity === "silent") return future ? `changes behavior on ${when}` : `changed behavior on ${when}`;
   if (r.severity === "deprecation") {
@@ -519,6 +599,7 @@ const FULL_PROPS = {
   exclude: { type: "array", items: S, description: "Ids the signatures would also match that this change does not cover" },
   context: { type: "array" }, files: { type: "array", items: S }, repo_context: { type: "array" },
   verified_on: S, review: S,
+  routes_to: { type: "string", description: "Model id the vendor serves this model's requests with from the effective date (a reroute); empty if none" },
 };
 const TAIL = { record_urls: { type: "array", items: S }, next_step: S };
 const MATCH = { type: "object", properties: { ...RECORD_PROPS, matched_signature: S },
@@ -536,7 +617,8 @@ function summary(r, today) {
 
 function full(r, today) {
   return { ...summary(r, today), detail: r.detail, signatures: r.signatures, exclude: r.exclude, context: r.context,
-           files: r.files, repo_context: r.repo_context, verified_on: r.verified_on, review: r.review };
+           files: r.files, repo_context: r.repo_context, verified_on: r.verified_on, review: r.review,
+           routes_to: r.routes_to };
 }
 
 function nextStep(feed) {
@@ -1072,4 +1154,4 @@ function check(name, value, spec) {
   return "";
 }
 
-export { TOOLS, SUPPORTED, MODERN, LEGACY };
+export { TOOLS, SUPPORTED, MODERN, LEGACY, SKILL_MD, SKILL_URI };
